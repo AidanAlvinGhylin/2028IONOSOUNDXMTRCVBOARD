@@ -228,30 +228,30 @@ void setup() {
   arm_dcache_flush(&SPI_DMA_setting_2, sizeof(SPI_DMA_setting_2));
 
   //  DIAGNOSTIC: ADC transfer registers CITER and BITER, to verify we're taking the correct number of samples
-  Serial.print("DMA Setting 1 BITER: ");
-  Serial.println(ADC_DMA_setting_1.TCD->BITER);
-  Serial.print("DMA Setting 1 CITER: ");
-  Serial.println(ADC_DMA_setting_1.TCD->CITER);
-  Serial.print("DMA Setting 2 BITER: ");
-  Serial.println(ADC_DMA_setting_2.TCD->BITER);
-  Serial.print("DMA Setting 2 CITER: ");
-  Serial.println(ADC_DMA_setting_2.TCD->CITER);
+  // Serial.print("DMA Setting 1 BITER: ");
+  // Serial.println(ADC_DMA_setting_1.TCD->BITER);
+  // Serial.print("DMA Setting 1 CITER: ");
+  // Serial.println(ADC_DMA_setting_1.TCD->CITER);
+  // Serial.print("DMA Setting 2 BITER: ");
+  // Serial.println(ADC_DMA_setting_2.TCD->BITER);
+  // Serial.print("DMA Setting 2 CITER: ");
+  // Serial.println(ADC_DMA_setting_2.TCD->CITER);
 
   //  MORE DIAGNOSTICS (with the help of ChatGPT)
-  Serial.print("Setting 1 CSR: 0x");
-  Serial.println(ADC_DMA_setting_1.TCD->CSR, HEX);
+  // Serial.print("Setting 1 CSR: 0x");
+  // Serial.println(ADC_DMA_setting_1.TCD->CSR, HEX);
 
-  Serial.print("Setting 2 CSR: 0x");
-  Serial.println(ADC_DMA_setting_2.TCD->CSR, HEX);
+  // Serial.print("Setting 2 CSR: 0x");
+  // Serial.println(ADC_DMA_setting_2.TCD->CSR, HEX);
 
-  Serial.print("INTMAJOR mask: 0x");
-  Serial.println(DMA_TCD_CSR_INTMAJOR, HEX);
+  // Serial.print("INTMAJOR mask: 0x");
+  // Serial.println(DMA_TCD_CSR_INTMAJOR, HEX);
 
-  Serial.print("ESG mask: 0x");
-  Serial.println(DMA_TCD_CSR_ESG, HEX);
+  // Serial.print("ESG mask: 0x");
+  // Serial.println(DMA_TCD_CSR_ESG, HEX);
 
-  Serial.print("DREQ mask: 0x");
-  Serial.println(DMA_TCD_CSR_DREQ, HEX);
+  // Serial.print("DREQ mask: 0x");
+  // Serial.println(DMA_TCD_CSR_DREQ, HEX);
 
   //  We configure the NMEA data coming from the GPS receiver.
   GPS_UART_TX_load("$PMTK314,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0*29\r\n");                                            //  Configure GPGGA sentences only
