@@ -11,6 +11,7 @@
 //  Rev #         Date          Author          Description
 //  1.0.          2026-12-11    KF8DIA          Initial code working.
 //  1.10.         2026-12-12    KF8DIA          Cleaned up formatting and updated documentation.
+//  1.20.         2026-12-12    KF8DIA          Corrected issue with ADC initialization in GPS_PPS_ISR()
 
 #include <ADC.h>
 #include <SPI.h>
@@ -143,13 +144,16 @@ SPISettings ESP_SPI_Settings;                                                   
 volatile bool SPI_DMA_completed = false;                                                                                //  Set this flag to indicate when we have completed the SPI DMA transmission.
 
 //  Diagnostic DMA transaction test variables
+volatile uint16_t DMA_CITER_at_beginning = 0;
+volatile uint16_t DMA_BITER_at_beginning = 0;
+volatile uint32_t DMA_DADDR_at_beginning = 0;
+volatile uint32_t DMA_SADDR_at_beginning = 0;
+volatile uint16_t DMA_CSR_at_beginning = 0;
 volatile uint16_t DMA_CITER_at_completion = 0;
 volatile uint16_t DMA_BITER_at_completion = 0;
 volatile uint32_t DMA_DADDR_at_completion = 0;
+volatile uint32_t DMA_SADDR_at_completion = 0;
 volatile uint16_t DMA_CSR_at_completion = 0;
-volatile uint16_t dma_citer_snapshot;
-volatile uint16_t dma_biter_snapshot;
-volatile uint16_t dma_csr_snapshot;
 
 void setup() {
   Serial.begin(115200);
@@ -282,10 +286,20 @@ void GPS_PPS_ISR() {
     ADC_sampling_active = true;                                                                                         //  Set this flag to make sure we don't attempt to begin this process when it's already running.
     adc_dma = ADC_DMA_setting_1;                                                                                        //  Pass the first DMA setting object to the DMA object, so that it runs first when we initialize DMA transmission.
     adc_dma.clearInterrupt();                                                                                           //  Clear any pending DMA completion interrupt.
+    adc_dma.clearComplete();                                                                                            //  Clear any pending DMA completion status.
 
     //  Set up ADC to DMA transfer.
+    adc->adc0->startSingleRead(ADC_IN);                                                                                 //  Re-enable interrupts on the ADC_IN pin.
+    adc->adc0->readSingle();
     adc->adc0->enableDMA();                                                                                             //  Enable ADC DMA operations from the ADC0 peripheral.
     adc_dma.enable();                                                                                                   //  Enable ADC DMA operations from the DMA controller.
+
+    //  DMA controller diagnostic register captures
+    DMA_CITER_at_beginning = adc_dma.TCD->CITER;
+    DMA_BITER_at_beginning = adc_dma.TCD->BITER;
+    DMA_DADDR_at_beginning = adc_dma.TCD->DADDR;
+    DMA_SADDR_at_beginning = adc_dma.TCD->SADDR;
+    DMA_CSR_at_beginning = adc_dma.TCD->CSR;
 
     //  Begin sampling.
     adc->adc0->startQuadTimer(40000);                                                                                   //  This timer is used for timing the audio samples at 40 kHz.
@@ -398,10 +412,8 @@ void ADC_DMA_ISR() {
   DMA_CITER_at_completion = adc_dma.TCD->CITER;
   DMA_BITER_at_completion = adc_dma.TCD->BITER;
   DMA_DADDR_at_completion = adc_dma.TCD->DADDR;
+  DMA_SADDR_at_completion = adc_dma.TCD->SADDR;
   DMA_CSR_at_completion = adc_dma.TCD->CSR;
-  dma_citer_snapshot = adc_dma.TCD->CITER;
-  dma_biter_snapshot = adc_dma.TCD->BITER;
-  dma_csr_snapshot = adc_dma.TCD->CSR;
 
   adc_dma.clearInterrupt();                                                                                             //  Clear the DMA interrupt, so we only call this routine once at the conclusion of transaction.
   adc_dma.clearComplete();                                                                                              //  Clear the DMA completion status, so we only call this routine once at the conclusion of transaction.
@@ -574,13 +586,33 @@ void loop() {
 
     //  Construct the SPI buffer and begin the SPI transaction at this time, if it is not already busy.
     if (!ESP_SPI_busy) {
+      uint32_t test_sum = 0;                                                                                            //  Used to sum all of the ADC samples. Used as a diagnostic test.
+      uint8_t max_amplitude = 0;                                                                                       //  Maximum amplitude of the ADC samples. Used as a diagnostic test.
+      uint8_t min_amplitude = 255;                                                                                     //  Maximum amplitude of the ADC samples. Used as a diagnostic test.
+
       for (int i = 0; i < 20; i++) {
         SPI_buffer[i] = formatted_timestamp[i];
       }
 
       for (int i = 0; i < 38400; i++) {
         SPI_buffer[i + 20] = (uint8_t)ADC_buffer[i];
+        test_sum += (uint32_t)SPI_buffer[i + 20];
+        if ((uint8_t)SPI_buffer[i + 20] > max_amplitude) {
+          max_amplitude = (uint8_t)SPI_buffer[i + 20];
+        }
+        if ((uint8_t)SPI_buffer[i + 20] < min_amplitude) {
+          min_amplitude = (uint8_t)SPI_buffer[i + 20];
+        }
       }
+
+      // Serial.println("-----------------");
+      // Serial.print("SUM: ");
+      // Serial.println(test_sum);
+      // Serial.print("MIN: ");
+      // Serial.println(min_amplitude);
+      // Serial.print("MAX: ");
+      // Serial.println(max_amplitude);
+      // Serial.println("-----------------");
 
       arm_dcache_flush_delete((void *)SPI_buffer, sizeof(SPI_buffer));                                                  //  Cache maintenance. We need to clear the SPI buffer cache before the SPI controller reads it.
       SPI.beginTransaction(ESP_SPI_Settings);                                                                           //  Begin the SPI transaction with the previously configured SPI settings.
@@ -610,6 +642,31 @@ void loop() {
     SPI.endTransaction();                                                                                               //  End the SPI transaction.
     ESP_SPI_busy = false;                                                                                               //  Reset this flag to indicate that we are no longer amid SPI transaction.
     SPI_DMA_completed = false;                                                                                          //  Reset this flag as acknowledgement that the SPI DMA operation has completed.
+
+    //  DMA controller register diagnostic prints
+    // Serial.println("------------------------");
+    // Serial.println("AT BEGINNING");
+    // Serial.print("DMA_CITER: ");
+    // Serial.println(DMA_CITER_at_beginning);
+    // Serial.print("DMA_BITER: ");
+    // Serial.println(DMA_BITER_at_beginning);
+    // Serial.print("DMA_DADDR: ");
+    // Serial.println(DMA_DADDR_at_beginning);
+    // Serial.print("DMA_SADDR: ");
+    // Serial.println(DMA_SADDR_at_beginning);
+    // Serial.print("DMA_CSR: ");
+    // Serial.println(DMA_CSR_at_beginning);
+    // Serial.println("AT COMPLETION");
+    // Serial.print("DMA_CITER: ");
+    // Serial.println(DMA_CITER_at_completion);
+    // Serial.print("DMA_BITER: ");
+    // Serial.println(DMA_BITER_at_completion);
+    // Serial.print("DMA_DADDR: ");
+    // Serial.println(DMA_DADDR_at_completion);
+    // Serial.print("DMA_SADDR: ");
+    // Serial.println(DMA_SADDR_at_completion);
+    // Serial.print("DMA_CSR: ");
+    // Serial.println(DMA_CSR_at_completion);
 
     //  STATUS LED GREEN - indicates a successful SPI transaction.
     digitalWrite(STATUS_LED_R, LOW);
