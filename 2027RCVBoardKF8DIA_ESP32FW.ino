@@ -13,6 +13,7 @@
 //  Rev #         Date          Author          Description
 //  1.0.          2026-12-11    KF8DIA          Initial code working.
 //  1.10.         2026-12-12    KF8DIA          Cleaned up formatting and updated documentation.
+//  1.20.         2026-12-12    KF8DIA          Added SPI buffer diagnostics.
 
 #include <dummy.h>
 #include <Arduino.h>
