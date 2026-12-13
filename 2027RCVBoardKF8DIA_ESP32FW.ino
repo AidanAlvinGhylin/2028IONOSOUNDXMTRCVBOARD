@@ -6,8 +6,8 @@
 //  a data payload to a Cloudflare tunnel, at data-collection.kf8dia.com, configured by Aidan Ghylin KF8DIA. The audio data is then stored 
 //  on a remote server and processed there.
 
-//  This code requires both a direct WiFi connection to function properly. It is not able to connect to cellular data. Configure the WiFi connection
-//  parameters based on your local WiFi network, wherever the system is running.
+//  This code requires both a direct WiFi connection and a GPS lock to function properly. It is not able to connect to cellular data. Configure 
+//  the WiFi connection parameters based on your local WiFi network, wherever the system is running.
 
 //  REVISION HISTORY
 //  Rev #         Date          Author          Description
@@ -185,6 +185,9 @@ void setup() {
   esp_http_client_set_header(BACKEND_CLIENT, "Authorization", "Bearer RPBwwPqGMTmTgBNAnJHwmRtjRvp7NmHD");     //  Authorization header (Bearer token)
   esp_http_client_set_header(BACKEND_CLIENT, "Connection", "keep-alive");                                     //  Use the keep-alive header so that we don't need to repeat the TLS handshake every second
 
+  //  Pull the Teensy handshake line low to begin.
+  digitalWrite(TNSY_TX_HSK, LOW);
+
   //  Title prints, including the board's MAC address
   Serial.println("2027RCVBoardKF8DIA ESP32-S2 Firmware Rev 1.0.");
   Serial.println("Board serial #: 000");
@@ -336,6 +339,7 @@ void loop() {
     TNSY_SPI_active = true;                                                                                   //  We set this flag to indicate that we are either sampling the SPI data or waiting to sample it.
     TNSY_SPI_SLAVE.queue(NULL, TNSY_SPI_RX_buffer, 38432);                                                    //  Queue the SPI transaction.
     TNSY_SPI_SLAVE.trigger();                                                                                 //  Trigger the SPI slave so that it is listening and will start clocking in data as soon as it comes from the Teensy.
+    digitalWrite(TNSY_TX_HSK, HIGH);                                                                          //  Assert the hardware signal to the Teensy that we are ready to receive over the SPI interface.
   }
 
   //  Background process to begin data transaction over HTTP
@@ -346,6 +350,30 @@ void loop() {
 
     //  Execute the HTTP_POST request
     EXECUTE_HTTP_POST();
+
+    //  Diagnostic testing of the data transmission
+    uint32_t packet_sum = 0;                                                                                  //  Used to sum the contents of the buffer
+    uint8_t min_amplitude = 255;                                                                              //  Minimum value in the buffer
+    uint8_t max_amplitude = 0;                                                                                //  Maximum value in the buffer
+
+    for (int i = 0; i < 38400; i++) {
+      packet_sum += (uint32_t)TNSY_SPI_RX_buffer[i + 20];
+      if (TNSY_SPI_RX_buffer[i + 20] < min_amplitude) {
+        min_amplitude = TNSY_SPI_RX_buffer[i + 20];
+      }
+      if (TNSY_SPI_RX_buffer[i + 20] > max_amplitude) {
+        max_amplitude = TNSY_SPI_RX_buffer[i + 20];
+      }
+    }
+
+    // Serial.println("----------------------");
+    // Serial.print("SUM: ");
+    // Serial.println(packet_sum);
+    // Serial.print("MIN: ");
+    // Serial.println(min_amplitude);
+    // Serial.print("MAX: ");
+    // Serial.println(max_amplitude);
+    // Serial.println("----------------------");
 
     HTTP_post_active = false;                                                                                 //  We reset this flag when we're done with the HTTP post request.
     digitalWrite(SPI_RX, LOW);                                                                                //  Toggle the diagnostic pin low.
@@ -391,12 +419,12 @@ void loop() {
 
   //  Background process to clear completed SPI transactions.
   if (TNSY_SPI_active && TNSY_SPI_SLAVE.hasTransactionsCompletedAndAllResultsReady(1)) {
-
+      digitalWrite(TNSY_TX_HSK, LOW);                                                                         //  Reset this bit when we have clocked in all data bits. This tells the Teensy that we are not ready for more data.
       size_t received_bytes = TNSY_SPI_SLAVE.numBytesReceived();                                              //  Verify the number of bytes we have clocked in. Should be 38420 every time.
       esp_err_t spi_error = TNSY_SPI_SLAVE.error();                                                           //  This returns an ESP_OK object if the transaction executed properly.
 
-      Serial.print("SPI received bytes: ");
-      Serial.println(received_bytes);
+      // Serial.print("SPI received bytes: ");
+      // Serial.println(received_bytes);
 
       //  If there was an error, print it to the Serial monitor for diagnostic purposes.
       if (spi_error != ESP_OK) {
