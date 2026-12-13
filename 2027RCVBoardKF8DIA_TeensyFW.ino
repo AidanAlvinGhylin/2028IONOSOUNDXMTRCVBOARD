@@ -585,7 +585,7 @@ void loop() {
     arm_dcache_delete((void *)ADC_buffer, sizeof(ADC_buffer));                                                          //  Cache maintenance. We need to clear the ADC buffer cache before the CPU reads it after DMA transfer.
 
     //  Construct the SPI buffer and begin the SPI transaction at this time, if it is not already busy.
-    if (!ESP_SPI_busy) {
+    if (!ESP_SPI_busy && digitalRead(ESP_RX_HSK)) {
       uint32_t test_sum = 0;                                                                                            //  Used to sum all of the ADC samples. Used as a diagnostic test.
       uint8_t max_amplitude = 0;                                                                                       //  Maximum amplitude of the ADC samples. Used as a diagnostic test.
       uint8_t min_amplitude = 255;                                                                                     //  Maximum amplitude of the ADC samples. Used as a diagnostic test.
@@ -633,6 +633,14 @@ void loop() {
       SPI_DMA_completed = false;                                                                                        //  Reset this flag so that we do not cut off the SPI transaction prematurely.
       ESP_SPI_busy = true;                                                                                              //  Set this flag to indicate that we are in the process of SPI DMA transaction.
       spi_dma.enable();                                                                                                 //  Enable SPI DMA operations from the DMA controller.
+    }
+    else {
+      //  STATUS LED YELLOW - indicates that the SPI transaction was not completed. Not due to a hardware fault, but due to an issue downstream, either the ESP32 getting hung up or a transaction taking too long.
+      digitalWrite(STATUS_LED_R, HIGH);
+      digitalWrite(STATUS_LED_G, HIGH);
+      digitalWrite(STATUS_LED_B, LOW);
+      SPI_transaction_status_indicator = true;                                                                            //  Set this bit to make sure the status LED stays green for 100 ms.
+      status_LED_timer.begin(STATUS_LED_ISR, 400000);                                                                     //  Begin this IntervalTimer at 400 ms.
     }
   }
 
