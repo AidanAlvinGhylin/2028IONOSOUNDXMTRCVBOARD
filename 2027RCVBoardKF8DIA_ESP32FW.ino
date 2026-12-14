@@ -13,7 +13,6 @@
 //  Rev #         Date          Author          Description
 //  1.0.          2026-12-11    KF8DIA          Initial code working.
 //  1.10.         2026-12-12    KF8DIA          Cleaned up formatting and updated documentation.
-//  1.20.         2026-12-12    KF8DIA          Added SPI buffer diagnostics.
 
 #include <dummy.h>
 #include <Arduino.h>
@@ -97,6 +96,9 @@ void IRAM_ATTR GPS_FIX_ISR();                                                   
 esp_http_client_handle_t BACKEND_CLIENT;                                                                      //  Backend HTTP client object we use for all POST operations.
 esp_http_client_config_t CONFIGURATION = {};                                                                  //  Configuration object we pass to the backend client constructor.
 
+//  Diagnostic test variables
+volatile size_t actual_bits = 0;
+
 void setup() {
   //  Serial monitor configuration
   Serial.begin(115200);
@@ -159,9 +161,9 @@ void setup() {
   attachInterrupt(GPS_FIX, GPS_FIX_ISR, RISING);                                                              //  Attach GPS FIX interrupt service routine
 
   //  SPI Slave DMA configuration
-  TNSY_SPI_RX_buffer = TNSY_SPI_SLAVE.allocDMABuffer(38432);                                                  //  Make sure we initialize the buffer as DMA capable (32-bit aligned)
+  TNSY_SPI_RX_buffer = TNSY_SPI_SLAVE.allocDMABuffer(38420);                                                  //  Make sure we initialize the buffer as DMA capable (32-bit aligned)
   TNSY_SPI_SLAVE.setDataMode(SPI_MODE0);                                                                      //  Configure the SPI slave for mode 0. That means SCLK is idle low, and we sample on the rising edge of SCLK.
-  TNSY_SPI_SLAVE.setMaxTransferSize(38432);                                                                   //  Configure the maximum transfer size as 38432 bytes.
+  TNSY_SPI_SLAVE.setMaxTransferSize(38420);                                                                   //  Configure the maximum transfer size as 38420 bytes.
   TNSY_SPI_SLAVE.setQueueSize(1);                                                                             //  Set the number of SPI transactions that can be queued internally as 1.
   TNSY_SPI_SLAVE.setPostTransCb(TNSY_SPI_SLAVE_complete);                                                     //  Attach the SPI transaction callback function.
   TNSY_SPI_SLAVE.setSlaveFlags(SPI_SLAVE_BIT_LSBFIRST);                                                       //  Configure SPI reception for LSB first. This needs to match whatever the Teensy is doing.
@@ -173,7 +175,7 @@ void setup() {
   timerAttachInterrupt(successful_HTTP_indicator_timer, &successful_HTTP_indicator_timer_ISR);                //  Attach the ISR to the timer
 
   //  Open persistent TCP connection.
-  CONFIGURATION.url = "http://data-collection.kf8dia.com";                                                    //  Specify the target URL. It is the Cloudflare tunnel I have configured to run to my desktop.
+  CONFIGURATION.url = "http://test-data-collection.kf8dia.com";                                               //  Specify the target URL. It is the Cloudflare tunnel I have configured to run to my desktop.
   CONFIGURATION.crt_bundle_attach = NULL;                                                                     //  Data transmission between this device and the Cloudflare endpoint is unencrypted. Make sure we specify no certificate, since it would eat a significant portion of the free heap and cause problems.
   CONFIGURATION.timeout_ms = 15000;                                                                           //  15 second timeout for HTTP transactions that hang.
   
@@ -209,6 +211,11 @@ void IRAM_ATTR GPS_FIX_ISR() {
     GPS_fix_PPS_counter = 0;                                                                                  //  If the pin is not pulsing at 1 Hz, we do have a lock. Reset the counter.
   }
   else {
+    LED_status = 3;
+    //  STATUS LED BLUE - no GPS fix
+    digitalWrite(STATUS_LED_R, LOW);
+    digitalWrite(STATUS_LED_G, LOW);
+    digitalWrite(STATUS_LED_B, HIGH);
     GPS_lock = false;                                                                                         //  If it is pulsing at 1 Hz, we do not have lock. Reset this flag.
   }
 }
@@ -307,6 +314,7 @@ void ARDUINO_ISR_ATTR successful_HTTP_indicator_timer_ISR() {
 
 //  TNSY SPI Slave transaction callback routine
 void IRAM_ATTR TNSY_SPI_SLAVE_complete(spi_slave_transaction_t *trans) {
+  actual_bits = trans->trans_len;
   // successful_SPI_indicator = true;                                                                         //  Set this flag to indicate a successful SPI transaction. This will be used to time a 200 ms green flash for the status LED.
 }
 
@@ -335,16 +343,27 @@ void print_heap_status(const char *LOCATION) {
 }
 
 void loop() {
+  // Serial.println("------------------------");
+  // Serial.print("GPS_lock == ");
+  // Serial.println(GPS_lock);
+  // Serial.print("HTTP_post_active == ");
+  // Serial.println(HTTP_post_active);
+  // Serial.print("HTTP_post_ready == ");
+  // Serial.println(HTTP_post_ready);
+  // Serial.print("TNSY_SPI_active == ");
+  // Serial.println(TNSY_SPI_active);
+  // Serial.println("------------------------");
   //  Background process to queue the SPI slave
-  if (GPS_lock && (WiFi.status() == WL_CONNECTED) && (!(HTTP_post_active || TNSY_SPI_active))) {
+  if (GPS_lock && (WiFi.status() == WL_CONNECTED) && !HTTP_post_active && !HTTP_post_ready && !TNSY_SPI_active) {
     TNSY_SPI_active = true;                                                                                   //  We set this flag to indicate that we are either sampling the SPI data or waiting to sample it.
-    TNSY_SPI_SLAVE.queue(NULL, TNSY_SPI_RX_buffer, 38432);                                                    //  Queue the SPI transaction.
+    TNSY_SPI_SLAVE.queue(NULL, TNSY_SPI_RX_buffer, 38420);                                                    //  Queue the SPI transaction.
     TNSY_SPI_SLAVE.trigger();                                                                                 //  Trigger the SPI slave so that it is listening and will start clocking in data as soon as it comes from the Teensy.
     digitalWrite(TNSY_TX_HSK, HIGH);                                                                          //  Assert the hardware signal to the Teensy that we are ready to receive over the SPI interface.
   }
 
   //  Background process to begin data transaction over HTTP
-  if (HTTP_post_ready) {
+  // Serial.println(digitalRead(TNSY_RX_HSK));
+  if (HTTP_post_ready && digitalRead(TNSY_RX_HSK)) {
     digitalWrite(SPI_RX, HIGH);                                                                               //  Toggle the diagnostic pin high.
     HTTP_post_ready = false;                                                                                  //  We reset this flag at the beginning of the HTTP transaction.
     HTTP_post_active = true;                                                                                  //  We set this flag at the beginning of the HTTP transaction and keep it set until we're done.
@@ -423,9 +442,11 @@ void loop() {
       digitalWrite(TNSY_TX_HSK, LOW);                                                                         //  Reset this bit when we have clocked in all data bits. This tells the Teensy that we are not ready for more data.
       size_t received_bytes = TNSY_SPI_SLAVE.numBytesReceived();                                              //  Verify the number of bytes we have clocked in. Should be 38420 every time.
       esp_err_t spi_error = TNSY_SPI_SLAVE.error();                                                           //  This returns an ESP_OK object if the transaction executed properly.
-
-      // Serial.print("SPI received bytes: ");
-      // Serial.println(received_bytes);
+      
+      Serial.print("Completed SPI transaction. Received bytes: ");
+      Serial.print(received_bytes);
+      Serial.print(", received bits: ");
+      Serial.println(actual_bits);
 
       //  If there was an error, print it to the Serial monitor for diagnostic purposes.
       if (spi_error != ESP_OK) {
@@ -441,5 +462,34 @@ void loop() {
       if (spi_error == ESP_OK && received_bytes == 38420) {
           HTTP_post_ready = true;
       }
+  }
+
+  //  Background process to try to connect to WiFi, if we do not have a connection.
+  if (WiFi.status() != WL_CONNECTED) {
+    //  Rerun WiFi setup
+    WiFi.disconnect(true);
+    delay(1000);
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    delay(1000);
+
+    //  Restart WiFi, and block the rest of the program until we have a WiFi connection
+    WiFi.begin(WiFi_SSID);
+    Serial.print("Attempting WiFi connection");
+
+    unsigned long connection_start = millis();                                                                  //  Grab the timestamp (in milliseconds) where we attempt to connection to WiFi. 
+    while (WiFi.status() != WL_CONNECTED) {
+      delay(500);
+      if (millis() - connection_start < 30000) {
+        Serial.print(".");                                                                                      //  Print dots to the serial monitor for the first 30 seconds.
+      }
+    }
+    Serial.println();
+    Serial.println("Successfully connected to WiFi.");
+    Serial.print("Status: ");
+    Serial.println(WiFi.status());
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    LED_status = 2;
   }
 }
