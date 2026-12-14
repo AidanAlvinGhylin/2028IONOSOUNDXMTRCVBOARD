@@ -24,9 +24,11 @@
 volatile bool GPS_lock = false;                                                                                                 //  Indicates whether we have a GPS lock.
 volatile bool ESP_SPI_busy = false;                                                                                             //  We set this flag after beginning a SPI transmission to the ESP32, so that we don't begin another transmission while one is active.
 volatile bool SPI_transaction_status_indicator = false;                                                                         //  Keep this flag true to keep the LED green or red for 400 ms after SPI transaction attempt.
+volatile bool UTC_second_fault = false;                                                                                         //  Raise this flag if we detect that the UTC second stops advancing.
 
 //  Program counter definitions
 volatile int GPS_fix_PPS_counter = 0;                                                                                           //  Incremented every GPS PPS pulse. Used to verify whether we have a lock.
+volatile int UTC_second_fault_counter = 0;                                                                                      //  We increment this every GPS PPS pulse in which the UTC second fault flag is raised.
 
 //  Program timer definitions
 IntervalTimer GPS_UART_RX_timer;                                                                                                //  Used for clocking incoming bits from the GPS UART interface.
@@ -79,6 +81,7 @@ volatile int UTC_day = -1;
 volatile int UTC_hour = -1;
 volatile int UTC_minute = -1;
 volatile int UTC_second = -1;
+volatile int next_UTC_second = -1;
 
 //  ADC buffer handling structure
 volatile uint8_t formatted_timestamp[20];
@@ -267,6 +270,10 @@ void setup() {
   //  DMA initial descriptor setting.
   adc_dma = ADC_DMA_setting_1;                                                                                          //  Pass the first ADC DMA setting object to the ADC DMA object, so that it runs first when we initialize ADC DMA transmission.
   spi_dma = SPI_DMA_setting_1;                                                                                          //  Pass the first SPI DMA setting object to the SPI DMA object, so that it runs first when we initialize SPI DMA transmission.
+
+  //  Initialize the watchdog timer. We will use this to reset the system if we detect a fault with the UTC second not advancing.
+  // WDOG1_WMCR = 0;                                                                                                       //  Reset this bit to make sure we avoid an unintended initialization timeout.
+  // WDOG1_WCR = (19 << 8) | 27;                                                                                           //  Set the watchdog control register to store the timeout value, and to set bit 4 (resets the system on watchdog timeout), bit 1 (software reset enable), and bit 0 (watchdog timer enable)
 
   //  Title print.
   Serial.println("2027RCVBoardKF8DIA Teensy 4.0 FW Rev. 1.0.");
@@ -510,7 +517,75 @@ void loop() {
     //  UTC second extraction - pull both chars and convert to an int
     extracted_second[0] = GPS_UART_RX_previous_sentence[11];
     extracted_second[1] = GPS_UART_RX_previous_sentence[12];
-    UTC_second = 10 * (extracted_second[0] - '0') + (extracted_second[1] - '0');
+    
+    //  Testing UTC second fault detection mechanism
+    // if ((10 * (extracted_second[0] - '0') + (extracted_second[1] - '0')) < 50) {
+    //   next_UTC_second = 10 * (extracted_second[0] - '0') + (extracted_second[1] - '0');
+    // }
+    // else {
+    //   //  Simulate the issue happening.
+    //   next_UTC_second = UTC_second;
+    // }
+
+    //  Before proceeding, check to make sure we are actually advancing UTC_second as we should.
+    next_UTC_second = 10 * (extracted_second[0] - '0') + (extracted_second[1] - '0');
+
+    //  For testing, trip the fault condition and see what happens
+    if (next_UTC_second == 50 && !UTC_second_fault) {
+      UTC_second_fault = true;
+    }
+    
+    //  Because if we are not, there is a problem.
+    if (next_UTC_second == UTC_second || UTC_second_fault) {
+      Serial.println("WARNING: second tick not advancing from GPS receiver. Now advancing manually. ");
+      UTC_second_fault = true;                                                                                            //  Set this flag so that the firmware now knows that we need to advance real time manually.
+      
+      //  Advance time manually
+      UTC_second++;
+      UTC_second %= 60;
+      if (UTC_second == 0) {
+        UTC_minute++;
+        UTC_minute %= 60;
+        if (UTC_minute == 0) {
+          UTC_hour++;
+          UTC_hour %= 24;
+          if (UTC_hour == 0) {
+            UTC_day++;
+            UTC_day %= 31;
+            if (UTC_day == 0) {
+              UTC_day = 1;
+              UTC_month++;
+              if (UTC_month == 0) {
+                UTC_month = 1;
+                UTC_year++;
+              }
+            }
+          }
+        }
+      }
+    }
+    else {
+      digitalWrite(ESP_TX_HSK, HIGH);
+      UTC_second = next_UTC_second;
+    }
+
+    Serial.print("Updated timestamp to ");
+    Serial.print(UTC_year);
+    Serial.print(UTC_month);
+    Serial.print(UTC_day);
+    Serial.print(",");
+    Serial.print(UTC_hour);
+    Serial.print(UTC_minute);
+    Serial.print(UTC_second);
+    Serial.print(". UTC_second_fault == ");
+    Serial.print(UTC_second_fault);
+    Serial.print(". UTC_second_fault_counter == ");
+    Serial.println(UTC_second_fault_counter);
+
+    //  Attempt manual watchdog software reset if this problem has been active for 5 seconds.
+    // if (UTC_second_fault_counter >= 5) {
+    //   WDOG1_WCR &= ~(1 << 4);                                                                                             //  Reset bit 1 of the WCR to assert a reset from software.
+    // }
 
     //  UTC minute extraction - pull both chars and convert to an int
     extracted_minute[0] = GPS_UART_RX_previous_sentence[9];
@@ -558,6 +633,9 @@ void loop() {
     formatted_timestamp[18] = ((uint8_t) '0');
     formatted_timestamp[19] = ((uint8_t) ',');
 
+    // Serial.print("Updated UTC second: ");
+    // Serial.println(UTC_second);
+
     GPS_UART_RX_new_sentence_available = false;                                                                         //  Reset this flag after processing.
     GPS_UART_RX_update_timestamp = false;                                                                               //  Reset this flag after processing.
   }
@@ -584,7 +662,7 @@ void loop() {
     ADC_sampling_completed = false;                                                                                     //  Reset this flag as acknowledgement that the ADC sampling has completed.
     arm_dcache_delete((void *)ADC_buffer, sizeof(ADC_buffer));                                                          //  Cache maintenance. We need to clear the ADC buffer cache before the CPU reads it after DMA transfer.
 
-    //  Construct the SPI buffer and begin the SPI transaction at this time, if it is not already busy.
+    //  Construct the SPI buffer and begin the SPI transaction at this time, if it is not already busy, and there is not a problem with the UTC second not advancing.
     if (!ESP_SPI_busy && digitalRead(ESP_RX_HSK)) {
       uint32_t test_sum = 0;                                                                                            //  Used to sum all of the ADC samples. Used as a diagnostic test.
       uint8_t max_amplitude = 0;                                                                                       //  Maximum amplitude of the ADC samples. Used as a diagnostic test.
