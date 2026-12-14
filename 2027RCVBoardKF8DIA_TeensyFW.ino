@@ -46,7 +46,6 @@ DMAMEM DMASetting ADC_DMA_setting_2;
 //  For SPI transmission, we need three separate sets of descriptors.
 DMAMEM DMASetting SPI_DMA_setting_1;
 DMAMEM DMASetting SPI_DMA_setting_2;
-DMAMEM DMASetting SPI_DMA_setting_3;
 
 //  GPS UART RX structure (bit-level)
 volatile bool GPS_UART_RX_buffer[8];                                              //  Bits will be stored here as they are clocked in.
@@ -436,7 +435,7 @@ void SPI_DMA_ISR() {
   spi_dma.clearInterrupt();                                                                                             //  Clear the DMA interrupt, so we only call this routine once at the conclusion of transaction.
   spi_dma.clearComplete();                                                                                              //  Clear the DMA completion status, so we only call this routine once at the conclusion of transaction.
 
-  SPI_DMA_completed = true;                                                                                             //  Set this flag to indicate that we have successfully completed SPI transaction.
+  SPI_DMA_completed = true;
 }
 
 //  STATUS LED interrupt service routine
@@ -702,7 +701,7 @@ void loop() {
       LPSPI4_DER = LPSPI_DER_TDDE;
       LPSPI4_CR |= LPSPI_CR_MEN;
 
-      digitalWrite(ESP_SPI_CS, LOW);                                                                                    //  Pull the CS pin low to begin SPI transaction.
+      digitalWriteFast(ESP_SPI_CS, LOW);                                                                                //  Pull the CS pin low to begin SPI transaction.
 
       spi_dma = SPI_DMA_setting_1;                                                                                      //  Set the first descriptor for SPI DMA operation.
       spi_dma.clearInterrupt();                                                                                         //  Clear any pending SPI DMA interrupt.
@@ -722,43 +721,18 @@ void loop() {
     }
   }
 
-  //  Background process to pull chip select back high after conclusion of the SPI transaction. Check both the SPI_DMA_completed flag and the LPSPI4 MBF (Module Busy Flag) before raising chip select.
   if (SPI_DMA_completed && !(LPSPI4_SR & LPSPI_SR_MBF)) {
-    digitalWriteFast(ESP_SPI_CS, HIGH);                                                                                 //  Pull CS high, since we're done with the transaction.
-    SPI.endTransaction();                                                                                               //  End the SPI transaction.
-    ESP_SPI_busy = false;                                                                                               //  Reset this flag to indicate that we are no longer amid SPI transaction.
-    SPI_DMA_completed = false;                                                                                          //  Reset this flag as acknowledgement that the SPI DMA operation has completed.
-
-    //  DMA controller register diagnostic prints
-    // Serial.println("------------------------");
-    // Serial.println("AT BEGINNING");
-    // Serial.print("DMA_CITER: ");
-    // Serial.println(DMA_CITER_at_beginning);
-    // Serial.print("DMA_BITER: ");
-    // Serial.println(DMA_BITER_at_beginning);
-    // Serial.print("DMA_DADDR: ");
-    // Serial.println(DMA_DADDR_at_beginning);
-    // Serial.print("DMA_SADDR: ");
-    // Serial.println(DMA_SADDR_at_beginning);
-    // Serial.print("DMA_CSR: ");
-    // Serial.println(DMA_CSR_at_beginning);
-    // Serial.println("AT COMPLETION");
-    // Serial.print("DMA_CITER: ");
-    // Serial.println(DMA_CITER_at_completion);
-    // Serial.print("DMA_BITER: ");
-    // Serial.println(DMA_BITER_at_completion);
-    // Serial.print("DMA_DADDR: ");
-    // Serial.println(DMA_DADDR_at_completion);
-    // Serial.print("DMA_SADDR: ");
-    // Serial.println(DMA_SADDR_at_completion);
-    // Serial.print("DMA_CSR: ");
-    // Serial.println(DMA_CSR_at_completion);
-
+    digitalWriteFast(ESP_SPI_CS, HIGH);                                                                                   //  Pull CS high, since we're done with the transaction.
+    SPI.endTransaction();                                                                                                 //  End the SPI transaction.
+    ESP_SPI_busy = false;                                                                                                 //  Reset this flag to indicate that we are no longer amid SPI transaction.
+    
     //  STATUS LED GREEN - indicates a successful SPI transaction.
     digitalWrite(STATUS_LED_R, LOW);
     digitalWrite(STATUS_LED_G, HIGH);
     digitalWrite(STATUS_LED_B, LOW);
-    SPI_transaction_status_indicator = true;                                                                            //  Set this bit to make sure the status LED stays green for 100 ms.
-    status_LED_timer.begin(STATUS_LED_ISR, 400000);                                                                     //  Begin this IntervalTimer at 400 ms.
+    SPI_transaction_status_indicator = true;                                                                              //  Set this bit to make sure the status LED stays green for 100 ms.
+    status_LED_timer.begin(STATUS_LED_ISR, 400000);                                                                       //  Begin this IntervalTimer at 400 ms.
+
+    SPI_DMA_completed = false;
   }
 }
